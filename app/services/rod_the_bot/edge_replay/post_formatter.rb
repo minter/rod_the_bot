@@ -17,7 +17,8 @@ module RodTheBot
 
         away = feed.dig("awayTeam", "abbrev")
         home = feed.dig("homeTeam", "abbrev")
-        score = format("%s %d - %s %d", away, play.dig("details", "awayScore") || 0, home, play.dig("details", "homeScore") || 0)
+        # Kernel.format explicitly: a bare `format` here resolves to this method.
+        score = Kernel.format("%s %d - %s %d", away, play.dig("details", "awayScore") || 0, home, play.dig("details", "homeScore") || 0)
 
         "📊 EDGE replay: #{scorer} (#{scoring_team}) scores at #{play["timeInPeriod"]} of the #{period}." \
           "#{assist_text} Score: #{score}"
