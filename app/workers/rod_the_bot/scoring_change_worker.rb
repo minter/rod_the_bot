@@ -3,7 +3,14 @@ module RodTheBot
     include Sidekiq::Worker
     include WorkerErrorHandling
 
-    def perform(game_id, play_id, original_play, redis_key)
+    # Waits between successive checks after GoalWorker's first one at 10 minutes, so a
+    # goal is checked at roughly 10m, 30m, 1h, 3h, and 12h. Scorers often revise assists
+    # later in the game or after it ends; the goal thread keys live for 48 hours.
+    RECHECK_DELAYS = [20.minutes, 30.minutes, 2.hours, 9.hours].freeze
+
+    # original_play is the scoring last reported publicly: the goal post at first, then
+    # each posted correction, so a later check only reports a further change.
+    def perform(game_id, play_id, original_play, redis_key, attempt = 0)
       # Determine parent_key: Use most recent reply if it exists, otherwise use goal post (root)
       # Threading: Goal (root) -> most recent reply -> next reply -> etc.
       last_reply_tracker_key = "#{redis_key}:last_reply_key"
@@ -26,8 +33,11 @@ module RodTheBot
       result = ScoringChange::Detector.new(@feed).detect(play_id: play_id, original_play: original_play)
       @play = result.play
 
-      return handle_overturned_goal(game_id, play_id, original_play, redis_key, result.challenge) if result.status == :overturned
-      return unless result.status == :corrected
+      if result.status == :overturned
+        reported = handle_overturned_goal(game_id, play_id, original_play, redis_key, result.challenge)
+        return reported || schedule_recheck(game_id, play_id, original_play, redis_key, attempt)
+      end
+      return schedule_recheck(game_id, play_id, original_play, redis_key, attempt) unless result.status == :corrected
 
       players = Nhl::PlayerDirectory.from_game_feed(@feed)
 
@@ -45,6 +55,7 @@ module RodTheBot
           "root_key" => redis_key
         }
       )
+      schedule_recheck(game_id, play_id, @play, redis_key, attempt)
     rescue Nhl::RequestError => e
       retry_job(e, game_id: game_id, play_id: play_id, operation: "fetch_scoring_change")
     rescue => e
@@ -53,6 +64,14 @@ module RodTheBot
 
     private
 
+    def schedule_recheck(game_id, play_id, baseline_play, redis_key, attempt)
+      delay = RECHECK_DELAYS[attempt.to_i]
+      return unless delay
+
+      self.class.perform_in(delay, game_id, play_id, baseline_play, redis_key, attempt.to_i + 1)
+    end
+
+    # Returns true once the overturn has been reported, which ends rechecking.
     def handle_overturned_goal(game_id, play_id, original_play, redis_key, challenge_event)
       # Determine parent_key: Use most recent reply if it exists, otherwise use goal post (root)
       # Threading: Goal (root) -> most recent reply -> next reply -> etc.
@@ -68,7 +87,7 @@ module RodTheBot
         Rails.logger.info "ScoringChangeWorker (overturned): No previous replies, replying to goal post (root) with key: #{parent_key}"
       end
 
-      return unless challenge_event
+      return false unless challenge_event
 
       # Get player and team data
       players = Nhl::PlayerDirectory.from_game_feed(@feed)
@@ -89,6 +108,7 @@ module RodTheBot
       )
 
       Rails.logger.info "ScoringChangeWorker: Posted goal overturn for game #{game_id}, play #{play_id}, replying to: #{parent_key}"
+      true
     end
 
     def formatter

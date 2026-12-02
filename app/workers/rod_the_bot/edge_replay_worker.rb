@@ -3,72 +3,64 @@ require "fileutils"
 module RodTheBot
   class EdgeReplayWorker
     include Sidekiq::Worker
+    include WorkerErrorHandling
+
+    # Sidekiq's first five retries span about seven minutes. A replay that still fails
+    # after that is stale, so it goes to the dead set instead of posting hours late.
+    sidekiq_options retry: 5
+
+    # EDGE tracking data appears a minute or two after the goal.
+    UNAVAILABLE_RETRY_LIMIT = 5
+    UNAVAILABLE_RETRY_DELAY = 90.seconds
 
     def perform(game_id, event_id, redis_key = nil, retry_count = 0)
       Rails.logger.info "EdgeReplayWorker: Generating replay for game #{game_id}, event #{event_id} (attempt #{retry_count + 1})"
 
-      # Create output directory
       output_dir = Rails.root.join("tmp", "edge_replays")
       FileUtils.mkdir_p(output_dir)
 
-      # Check if replay already exists
+      # A Sidekiq retry after a failed post reuses the replay generated the first time.
       output_path = output_dir.join("#{game_id}_#{event_id}_replay.mp4")
       if output_path.exist?
         Rails.logger.info "EdgeReplayWorker: Replay already exists at #{output_path}, skipping generation"
-        # If redis_key provided, post the existing replay
-        if redis_key
-          post_edge_replay(game_id, event_id, output_path.to_s, redis_key)
-        end
+        post_edge_replay(game_id, event_id, output_path.to_s, redis_key) if redis_key
         return output_path.to_s
       end
 
-      # Download EDGE JSON
       edge_json_path = source.edge_json(game_id, event_id, output_dir)
-      unless edge_json_path
-        Rails.logger.warn "EdgeReplayWorker: EDGE JSON not available for game #{game_id}, event #{event_id}"
-        # Retry if redis_key provided (meaning we want to post it)
-        if redis_key && retry_count < 5 # Limit retries to prevent infinite loops
-          Rails.logger.info "EdgeReplayWorker: Re-enqueuing in 90 seconds (retry #{retry_count + 1}/5)"
-          self.class.perform_in(90.seconds, game_id, event_id, redis_key, retry_count + 1)
-        end
-        return nil
-      end
+      return reschedule_unavailable("EDGE JSON", game_id, event_id, redis_key, retry_count) unless edge_json_path
 
-      # Fetch game data to determine home/away teams and get logos
       game_data = source.game_data(game_id)
-      unless game_data
-        Rails.logger.warn "EdgeReplayWorker: Game data not available for game #{game_id}"
-        # Retry if redis_key provided
-        if redis_key && retry_count < 5
-          Rails.logger.info "EdgeReplayWorker: Re-enqueuing in 90 seconds (retry #{retry_count + 1}/5)"
-          self.class.perform_in(90.seconds, game_id, event_id, redis_key, retry_count + 1)
-        end
-        return nil
-      end
+      return reschedule_unavailable("game data", game_id, event_id, redis_key, retry_count) unless game_data
 
-      # Generate MP4
-      generate_replay(edge_json_path, output_path, game_data: game_data)
+      unless generate_replay(edge_json_path, output_path, game_data: game_data)
+        return discard_job("EDGE data has no frames", game_id: game_id, play_id: event_id)
+      end
 
       Rails.logger.info "EdgeReplayWorker: Generated replay at #{output_path}"
-
-      # Post the replay if redis_key provided
-      if redis_key
-        post_edge_replay(game_id, event_id, output_path.to_s, redis_key)
-      end
+      post_edge_replay(game_id, event_id, output_path.to_s, redis_key) if redis_key
 
       output_path.to_s
+    rescue Nhl::RequestError => e
+      retry_job(e, game_id: game_id, play_id: event_id, operation: "fetch_edge_replay_data")
     rescue => e
-      Rails.logger.error "EdgeReplayWorker failed: #{e.message}"
-      Rails.logger.error e.backtrace.join("\n")
-      # Retry on error if redis_key provided
-      if redis_key && retry_count < 5
-        Rails.logger.info "EdgeReplayWorker: Re-enqueuing after error in 90 seconds (retry #{retry_count + 1}/5)"
-        self.class.perform_in(90.seconds, game_id, event_id, redis_key, retry_count + 1)
-      end
-      nil
+      retry_job(e, game_id: game_id, play_id: event_id, operation: "generate_edge_replay")
     end
 
     private
+
+    # Bounded wait for data the NHL publishes shortly after the goal. Only a replay that
+    # will be posted (redis_key present) is worth waiting for.
+    def reschedule_unavailable(resource, game_id, event_id, redis_key, retry_count)
+      if redis_key.nil? || retry_count >= UNAVAILABLE_RETRY_LIMIT
+        Rails.logger.warn "EdgeReplayWorker: game_id=#{game_id} play_id=#{event_id} #{resource} unavailable after #{retry_count + 1} attempts, giving up"
+        return nil
+      end
+
+      Rails.logger.info "EdgeReplayWorker: game_id=#{game_id} play_id=#{event_id} #{resource} not available yet, retry #{retry_count + 1}/#{UNAVAILABLE_RETRY_LIMIT}"
+      self.class.perform_in(UNAVAILABLE_RETRY_DELAY, game_id, event_id, redis_key, retry_count + 1)
+      nil
+    end
 
     def generate_replay(input_json_path, output_path, options = {})
       options = renderer.default_options.merge(options)

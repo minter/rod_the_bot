@@ -136,6 +136,94 @@ class RodTheBot::ScoringChangeWorkerTest < ActiveSupport::TestCase
     end
   end
 
+  RECHECK_FEED = {
+    "homeTeam" => {"id" => 12, "abbrev" => "CAR", "commonName" => {"default" => "Hurricanes"}},
+    "awayTeam" => {"id" => 3, "abbrev" => "NYR", "commonName" => {"default" => "Rangers"}},
+    "rosterSpots" => [
+      {"playerId" => 8478427, "teamId" => 12, "sweaterNumber" => 20,
+       "firstName" => {"default" => "Sebastian"}, "lastName" => {"default" => "Aho"}},
+      {"playerId" => 8482093, "teamId" => 12, "sweaterNumber" => 24,
+       "firstName" => {"default" => "Seth"}, "lastName" => {"default" => "Jarvis"}},
+      {"playerId" => 8480830, "teamId" => 12, "sweaterNumber" => 37,
+       "firstName" => {"default" => "Andrei"}, "lastName" => {"default" => "Svechnikov"}}
+    ],
+    "plays" => [
+      {
+        "eventId" => 244, "typeDescKey" => "goal", "timeInPeriod" => "10:38",
+        "periodDescriptor" => {"number" => 1},
+        "details" => {
+          "eventOwnerTeamId" => 12,
+          "scoringPlayerId" => 8478427, "scoringPlayerTotal" => 10,
+          "assist1PlayerId" => 8482093, "assist1PlayerTotal" => 12,
+          "assist2PlayerId" => 8480830, "assist2PlayerTotal" => 9
+        }
+      }
+    ]
+  }.freeze
+
+  def recheck_goal
+    RECHECK_FEED["plays"].first.deep_dup
+  end
+
+  def stub_recheck_feed
+    Nhl::GameClient.stubs(:play_by_play).returns(RECHECK_FEED.deep_dup)
+    RodTheBot::ScoringChange::Images.stubs(:for).returns([])
+  end
+
+  def test_unchanged_goal_schedules_the_next_recheck_with_the_same_baseline
+    stub_recheck_feed
+    RodTheBot::Post.expects(:perform_async).never
+
+    @worker.perform("2026020359", 244, recheck_goal, "game:2026020359:goal:244")
+
+    job = RodTheBot::ScoringChangeWorker.jobs.sole
+    assert_equal ["2026020359", 244, recheck_goal, "game:2026020359:goal:244", 1], job["args"]
+    assert_in_delta 20.minutes.from_now.to_f, job["at"], 5
+  end
+
+  def test_late_correction_is_posted_and_becomes_the_baseline_for_later_rechecks
+    stub_recheck_feed
+    posted_without_second_assist = recheck_goal
+    posted_without_second_assist["details"].delete("assist2PlayerId")
+
+    RodTheBot::Post.expects(:perform_async).once.with do |post, options|
+      assert_match(/🔔 Scoring Change/, post)
+      assert_match(/🍎🍎 #37 Andrei Svechnikov \(9\)/, post)
+      assert_equal "game:2026020359:goal:244", options["root_key"]
+      true
+    end
+
+    @worker.perform("2026020359", 244, posted_without_second_assist, "game:2026020359:goal:244", 2)
+
+    job = RodTheBot::ScoringChangeWorker.jobs.sole
+    assert_equal recheck_goal, job["args"][2]
+    assert_equal 3, job["args"][4]
+    assert_in_delta 2.hours.from_now.to_f, job["at"], 5
+  end
+
+  def test_last_recheck_does_not_schedule_another
+    stub_recheck_feed
+    RodTheBot::Post.expects(:perform_async).never
+
+    @worker.perform("2026020359", 244, recheck_goal, "game:2026020359:goal:244", RodTheBot::ScoringChangeWorker::RECHECK_DELAYS.size)
+
+    assert_empty RodTheBot::ScoringChangeWorker.jobs
+  end
+
+  def test_reported_overturn_stops_rechecking
+    feed = RECHECK_FEED.deep_dup
+    feed["plays"] = [{
+      "eventId" => 250, "typeDescKey" => "stoppage", "timeInPeriod" => "10:38",
+      "periodDescriptor" => {"number" => 1}, "details" => {"reason" => "chlg-vis-off-side"}
+    }]
+    Nhl::GameClient.stubs(:play_by_play).returns(feed)
+    RodTheBot::Post.expects(:perform_async).once.with { |post, _| post.include?("❌ Goal Overturned") }
+
+    @worker.perform("2026020359", 244, recheck_goal, "game:2026020359:goal:244")
+
+    assert_empty RodTheBot::ScoringChangeWorker.jobs
+  end
+
   def test_no_challenge_found_for_missing_goal
     # Test when a goal is missing but there's no challenge event nearby
     overturned_game_id = "2025010061"
