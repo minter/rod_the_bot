@@ -77,6 +77,57 @@ class RodTheBot::EdgeReplayWorkerTest < ActiveSupport::TestCase
     assert_equal 1, RodTheBot::EdgeReplayWorker.jobs.size
   end
 
+  test "perform warns with identifiers when unavailable data exhausts its retries" do
+    @source.stubs(:edge_json).returns(nil)
+    Rails.logger.expects(:warn).with(regexp_matches(/game_id=2025020660 play_id=999999 .*EDGE JSON.*giving up/))
+    Rails.logger.stubs(:warn).with(Not(regexp_matches(/giving up/)))
+
+    assert_nil @worker.perform(2025020660, 999999, "test_key", 5)
+  end
+
+  test "perform raises unexpected generation errors for Sidekiq instead of rescheduling itself" do
+    @source.stubs(:edge_json).returns("/tmp/fake.json")
+    @source.stubs(:game_data).returns({"homeTeam" => {}, "awayTeam" => {}})
+    generator = mock("generator")
+    generator.stubs(:generate).raises(RuntimeError, "ffmpeg encode failed")
+    @worker.stubs(:generator).returns(generator)
+
+    error = assert_raises(RuntimeError) { @worker.perform(2025020660, 544, "test_key", 0) }
+
+    assert_equal "ffmpeg encode failed", error.message
+    assert_equal 0, RodTheBot::EdgeReplayWorker.jobs.size
+    assert_equal 0, RodTheBot::Post.jobs.size
+  end
+
+  test "perform raises when building the post for an existing replay fails" do
+    output_path = @output_dir.join("2025020660_544_replay.mp4")
+    FileUtils.touch(output_path)
+    @created_files << output_path
+    Nhl::GameClient.stubs(:play_by_play).raises(Nhl::RequestError, "play-by-play unavailable")
+
+    assert_raises(Nhl::RequestError) { @worker.perform(2025020660, 544, "test_key", 0) }
+
+    assert_equal 0, RodTheBot::EdgeReplayWorker.jobs.size
+    assert_equal 0, RodTheBot::Post.jobs.size
+  end
+
+  test "perform discards a replay whose EDGE data has no frames" do
+    @source.stubs(:edge_json).returns("/tmp/fake.json")
+    @source.stubs(:game_data).returns({"homeTeam" => {}, "awayTeam" => {}})
+    generator = mock("generator")
+    generator.stubs(:generate).returns(nil)
+    @worker.stubs(:generator).returns(generator)
+
+    assert_nil @worker.perform(2025020660, 544, "test_key", 0)
+
+    assert_equal 0, RodTheBot::EdgeReplayWorker.jobs.size
+    assert_equal 0, RodTheBot::Post.jobs.size
+  end
+
+  test "worker caps Sidekiq retries so a stale replay is not posted" do
+    assert_equal 5, RodTheBot::EdgeReplayWorker.sidekiq_options["retry"]
+  end
+
   test "generate_replay creates video file with valid data" do
     skip "Requires FFmpeg and complex video processing setup"
     # This test would require actual EDGE JSON data and FFmpeg installed
