@@ -114,6 +114,27 @@ class RodTheBot::GoalHighlightWorkerTest < ActiveSupport::TestCase
     end
   end
 
+  test "omits the shot clause for an own goal with no shot type" do
+    # NYR at CAR, 2026-12-08: a Rangers own goal credited to Sebastian Aho.
+    # The landing goal carries goalModifier "own-goal" and no shotType.
+    game_id = "2026020490"
+    play_id = 211
+    redis_key = "game:#{game_id}:goal:#{play_id}"
+
+    VCR.use_cassette("nhl_api_#{game_id}_own_goal") do
+      worker = RodTheBot::GoalHighlightWorker.new
+      media = Struct.new(:fallback_url, :attachment_path).new("https://example.test/clip", nil)
+      worker.stubs(:download_highlight).returns(media)
+
+      RodTheBot::Post.expects(:perform_async).once.with(
+        "🎥 Goal highlight: #20 Sebastian Aho (CAR) scores at 07:22 of the 1st Period. Score: NYR 0 - CAR 1",
+        has_entries("parent_key" => redis_key, "root_key" => redis_key)
+      )
+
+      worker.perform(game_id, play_id, redis_key)
+    end
+  end
+
   test "stops retrying after 6 hours" do
     initial_run_time = 7.hours.ago.to_i
 
