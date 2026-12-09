@@ -17,7 +17,9 @@ class RodTheBot::EdgeReplayWorkerTest < ActiveSupport::TestCase
 
   test "perform returns early if replay already exists" do
     game_id = 2025020660
-    event_id = 544
+    # Tests run in parallel processes that share tmp/edge_replays, so a test that
+    # creates a replay file uses an event ID no other test touches.
+    event_id = 900001
 
     # Create a dummy replay file
     output_path = @output_dir.join("#{game_id}_#{event_id}_replay.mp4")
@@ -100,12 +102,13 @@ class RodTheBot::EdgeReplayWorkerTest < ActiveSupport::TestCase
   end
 
   test "perform raises when building the post for an existing replay fails" do
-    output_path = @output_dir.join("2025020660_544_replay.mp4")
+    event_id = 900002 # Unique to this test; see the shared tmp/edge_replays note above
+    output_path = @output_dir.join("2025020660_#{event_id}_replay.mp4")
     FileUtils.touch(output_path)
     @created_files << output_path
     Nhl::GameClient.stubs(:play_by_play).raises(Nhl::RequestError, "play-by-play unavailable")
 
-    assert_raises(Nhl::RequestError) { @worker.perform(2025020660, 544, "test_key", 0) }
+    assert_raises(Nhl::RequestError) { @worker.perform(2025020660, event_id, "test_key", 0) }
 
     assert_equal 0, RodTheBot::EdgeReplayWorker.jobs.size
     assert_equal 0, RodTheBot::Post.jobs.size
