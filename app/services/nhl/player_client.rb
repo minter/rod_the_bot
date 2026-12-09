@@ -29,7 +29,12 @@ module Nhl
       end
 
       def career_totals(player_id, season_type: :regularSeason)
-        landing(player_id).dig("careerTotals", season_type.to_s) || {}
+        totals = landing(player_id).dig("careerTotals", season_type.to_s)
+        return {} unless totals
+        return totals if totals.key?("points")
+
+        # The landing endpoint omits points from goalie career totals.
+        totals.merge("points" => totals["goals"].to_i + totals["assists"].to_i)
       end
 
       def club_stats(team_abbreviation, season: "now", game_type: nil)

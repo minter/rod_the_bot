@@ -50,6 +50,21 @@ class Nhl::PlayerClientTest < ActiveSupport::TestCase
     end
   end
 
+  test "goalie career totals derive points the landing contract omits" do
+    VCR.use_cassette("nhl_player_landing_career_goalie_8481611") do
+      totals = Nhl::PlayerClient.career_totals(8481611)
+
+      assert_operator totals["assists"], :>, 0
+      assert_equal totals["goals"] + totals["assists"], totals["points"]
+    end
+  end
+
+  test "career totals are empty when the landing has none" do
+    Nhl::PlayerClient.expects(:get_json).with("/player/42/landing").returns({})
+
+    assert_equal({}, Nhl::PlayerClient.career_totals(42))
+  end
+
   test "returns club stats from the current-season endpoint" do
     Nhl::PlayerClient.expects(:get_json).with("/club-stats/CAR/now").returns(
       "season" => 20252026,
