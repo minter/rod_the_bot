@@ -98,7 +98,8 @@ module RodTheBot
 
       team = landing_play["teamAbbrev"]["default"]
       time = landing_play["timeInPeriod"]
-      shot_type = landing_play["shotType"]
+      # The NHL omits shotType for some goals, such as own goals
+      shot_clause = landing_play["shotType"].present? ? " on a #{landing_play["shotType"]} shot" : ""
       period_name = format_period_name(@pbp_play["periodDescriptor"]["number"])
 
       # Format assists with jersey numbers
@@ -116,7 +117,7 @@ module RodTheBot
       home_team = @landing_feed["homeTeam"]["abbrev"]
       score = format("%s %d - %s %d", away_team, landing_play["awayScore"], home_team, landing_play["homeScore"])
 
-      "🎥 Goal highlight: #{scorer_name} (#{team}) scores on a #{shot_type} shot at #{time} of the #{period_name}." \
+      "🎥 Goal highlight: #{scorer_name} (#{team}) scores#{shot_clause} at #{time} of the #{period_name}." \
       "#{assist_text} Score: #{score}"
     end
 
