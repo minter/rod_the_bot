@@ -26,9 +26,41 @@ class RodTheBot::Penalty::PostBuilderTest < ActiveSupport::TestCase
     assert_includes post, "penalty shot awarded"
   end
 
+  test "formats a game misconduct without a blank severity" do
+    post = build(play("GAM", "game-misconduct", duration: 10))
+
+    assert_includes post, "#24 Seth Jarvis - Game Misconduct"
+    assert_includes post, "That's a game misconduct at 12:34 of the 2nd Period"
+  end
+
+  test "formats a misconduct" do
+    post = build(play("MIS", "instigator-misconduct", duration: 10))
+
+    assert_includes post, "#24 Seth Jarvis - Instigator Misconduct"
+    assert_includes post, "That's a 10 minute misconduct at 12:34 of the 2nd Period"
+  end
+
+  test "formats a match penalty and alternate server" do
+    post = build(play("MAT", "match-penalty", duration: 5, served: 2))
+
+    assert_includes post, "#24 Seth Jarvis - Match Penalty"
+    assert_includes post, "That's a 5 minute Match penalty at 12:34 of the 2nd Period"
+    assert_includes post, "Penalty served by #11 Jordan Staal"
+  end
+
+  test "omits the severity for an unrecognized penalty type" do
+    post = build(play("XYZ", "hooking"))
+
+    assert_includes post, "That's a 2 minute penalty at 12:34 of the 2nd Period"
+  end
+
   private
 
-  def play(type, description, served: nil)
-    {"details" => {"typeCode" => type, "descKey" => description, "duration" => 2, "committedByPlayerId" => 1, "servedByPlayerId" => served}, "periodDescriptor" => {"number" => 2}, "timeInPeriod" => "12:34"}
+  def build(play)
+    @builder.build(play: play, players: @players, your_team: @teams[0], their_team: @teams[1], tracked_team_id: 12)
+  end
+
+  def play(type, description, served: nil, duration: 2)
+    {"details" => {"typeCode" => type, "descKey" => description, "duration" => duration, "committedByPlayerId" => 1, "servedByPlayerId" => served}, "periodDescriptor" => {"number" => 2}, "timeInPeriod" => "12:34"}
   end
 end

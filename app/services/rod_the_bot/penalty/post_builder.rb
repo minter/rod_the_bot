@@ -3,7 +3,7 @@ module RodTheBot
     class PostBuilder
       include PeriodFormatter
 
-      SEVERITY = {"MIN" => "Minor", "MAJ" => "Major", "MIS" => "Misconduct", "GMIS" => "Game Misconduct", "MATCH" => "Match", "BEN" => "Minor", "PS" => "Penalty Shot"}.freeze
+      SEVERITY = {"MIN" => "Minor", "MAJ" => "Major", "MAT" => "Match"}.freeze
       NAMES = {
         "delaying-game" => "Delay Of Game", "too-many-men-on-the-ice" => "Too Many Men", "cross-checking" => "Cross-Checking",
         "high-sticking" => "High-Sticking", "high-sticking-double-minor" => "High-Sticking (Double Minor)",
@@ -38,13 +38,25 @@ module RodTheBot
         when "PS"
           "#{players.name_with_number(committed)} - #{penalty_name(details["descKey"].sub(/^ps-/, ""))}\n\nThat's a penalty shot awarded at #{play["timeInPeriod"]} of the #{period}\n"
         else
-          text = "#{players.name_with_number(committed)} - #{penalty_name(details["descKey"])}\n\nThat's a #{details["duration"]} minute #{SEVERITY[details["typeCode"]]} penalty at #{play["timeInPeriod"]} of the #{period}\n"
+          text = "#{players.name_with_number(committed)} - #{penalty_name(details["descKey"])}\n\nThat's a #{severity_phrase(details)} at #{play["timeInPeriod"]} of the #{period}\n"
           text += "\n(Penalty served by #{players.name_with_number(served)})" if served && served != committed
           text
         end
       end
 
       def penalty_name(key) = NAMES[key] || key.tr("-", " ").titlecase
+
+      private
+
+      # Misconducts are already named by the penalty line above, and a game
+      # misconduct is an ejection, so its 10 bookkeeping minutes are left out.
+      def severity_phrase(details)
+        case details["typeCode"]
+        when "GAM" then "game misconduct"
+        when "MIS" then "#{details["duration"]} minute misconduct"
+        else ["#{details["duration"]} minute", SEVERITY[details["typeCode"]], "penalty"].compact.join(" ")
+        end
+      end
     end
   end
 end

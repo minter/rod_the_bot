@@ -73,7 +73,13 @@ class RodTheBot::PenaltyWorkerTest < ActiveSupport::TestCase
     when "PS"
       /#{emoji} #{penalized_team["commonName"]["default"]} Penalty.*#{player_name} - #{penalty_desc}.*penalty shot awarded at #{play["timeInPeriod"]} of the #{period_name}/m
     else
-      /#{emoji} #{penalized_team["commonName"]["default"]} Penalty.*#{player_name} - #{penalty_desc}.*#{play["details"]["duration"]} minute #{RodTheBot::Penalty::PostBuilder::SEVERITY[play["details"]["typeCode"]]} penalty at #{play["timeInPeriod"]} of the #{period_name}/m
+      duration = play["details"]["duration"]
+      severity = case play["details"]["typeCode"]
+      when "GAM" then "game misconduct"
+      when "MIS" then "#{duration} minute misconduct"
+      else "#{duration} minute #{RodTheBot::Penalty::PostBuilder::SEVERITY.fetch(play["details"]["typeCode"])} penalty"
+      end
+      /#{emoji} #{penalized_team["commonName"]["default"]} Penalty.*#{player_name} - #{penalty_desc}.*That's a #{severity} at #{play["timeInPeriod"]} of the #{period_name}/m
     end
   end
 end
