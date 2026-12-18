@@ -54,6 +54,23 @@ class RodTheBot::Penalty::PostBuilderTest < ActiveSupport::TestCase
     assert_includes post, "That's a 2 minute penalty at 12:34 of the 2nd Period"
   end
 
+  test "formats a head coach game misconduct for the tracked team" do
+    post = @builder.build_head_coach(play: coach_play(12), coach_name: "Rod Brind'Amour", your_team: @teams[0], their_team: @teams[1], tracked_team_id: 12)
+
+    assert_equal "🙃 Hurricanes Penalty\n\nHead Coach Rod Brind'Amour - Game Misconduct\n\nThat's a game misconduct at 12:34 of the 2nd Period\n", post
+  end
+
+  test "formats an opposing head coach game misconduct without a name" do
+    post = @builder.build_head_coach(play: coach_play(3), coach_name: nil, your_team: @teams[0], their_team: @teams[1], tracked_team_id: 12)
+
+    assert_equal "😵‍💫 Rangers Penalty!\n\nHead Coach - Game Misconduct\n\nThat's a game misconduct at 12:34 of the 2nd Period\n", post
+  end
+
+  test "recognizes only head coach penalties" do
+    assert @builder.head_coach_penalty?(coach_play(12))
+    refute @builder.head_coach_penalty?(play("GAM", "game-misconduct", duration: 10))
+  end
+
   private
 
   def build(play)
@@ -62,5 +79,9 @@ class RodTheBot::Penalty::PostBuilderTest < ActiveSupport::TestCase
 
   def play(type, description, served: nil, duration: 2)
     {"details" => {"typeCode" => type, "descKey" => description, "duration" => duration, "committedByPlayerId" => 1, "servedByPlayerId" => served}, "periodDescriptor" => {"number" => 2}, "timeInPeriod" => "12:34"}
+  end
+
+  def coach_play(team_id)
+    {"details" => {"typeCode" => "GAM", "descKey" => "game-misconduct-head-coach", "duration" => 0, "eventOwnerTeamId" => team_id}, "periodDescriptor" => {"number" => 2}, "timeInPeriod" => "12:34"}
   end
 end

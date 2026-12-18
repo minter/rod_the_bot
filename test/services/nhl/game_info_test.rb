@@ -32,6 +32,23 @@ class Nhl::GameInfoTest < ActiveSupport::TestCase
     assert_nil Nhl::GameInfo.season_series(2026020001, team_id: 12)
   end
 
+  test "reads head coach names by side" do
+    Nhl::GameClient.stubs(:right_rail).with(2026020468).returns(
+      "gameInfo" => {
+        "awayTeam" => {"headCoach" => {"default" => "Spencer Carbery"}},
+        "homeTeam" => {"headCoach" => {"default" => ""}}
+      }
+    )
+
+    assert_equal({away: "Spencer Carbery", home: nil}, Nhl::GameInfo.head_coaches(2026020468))
+  end
+
+  test "returns no head coaches when game info is missing" do
+    Nhl::GameClient.stubs(:right_rail).returns({})
+
+    assert_equal({away: nil, home: nil}, Nhl::GameInfo.head_coaches(2026020468))
+  end
+
   test "reads official names from the nested fullName field" do
     Nhl::GameClient.stubs(:right_rail).with(2026010004).returns(
       "gameInfo" => {

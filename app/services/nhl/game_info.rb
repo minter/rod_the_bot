@@ -11,6 +11,15 @@ module Nhl
         }
       end
 
+      def head_coaches(game_id)
+        info = GameClient.right_rail(game_id)&.dig("gameInfo") || {}
+
+        {
+          away: info.dig("awayTeam", "headCoach", "default").presence,
+          home: info.dig("homeTeam", "headCoach", "default").presence
+        }
+      end
+
       def scratches(game_id)
         boxscore = GameClient.boxscore(game_id)
         info = GameClient.right_rail(game_id)&.dig("gameInfo")
