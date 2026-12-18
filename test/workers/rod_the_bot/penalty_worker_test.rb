@@ -46,7 +46,38 @@ class RodTheBot::PenaltyWorkerTest < ActiveSupport::TestCase
     assert_empty RodTheBot::Post.jobs
   end
 
+  test "posts a head coach game misconduct with the coach's name" do
+    stub_head_coach_penalty
+    Nhl::GameInfo.stubs(:head_coaches).with(20).returns({away: "Spencer Carbery", home: "Rod Brind'Amour"})
+
+    @worker.perform(20, {"eventId" => 255})
+
+    assert_equal 1, RodTheBot::Post.jobs.size
+    assert_equal ["😵‍💫 Capitals Penalty!\n\nHead Coach Spencer Carbery - Game Misconduct\n\nThat's a game misconduct at 11:17 of the 2nd Period\n"], RodTheBot::Post.jobs.last["args"]
+  end
+
+  test "posts a head coach game misconduct without a name when game info is unavailable" do
+    stub_head_coach_penalty
+    Nhl::GameInfo.stubs(:head_coaches).raises(Nhl::RequestError, "right-rail unavailable")
+
+    @worker.perform(20, {"eventId" => 255})
+
+    assert_includes RodTheBot::Post.jobs.last["args"].first, "Head Coach - Game Misconduct"
+  end
+
   private
+
+  def stub_head_coach_penalty
+    Nhl::GameClient.stubs(:play_by_play).returns(
+      "awayTeam" => {"id" => 15, "commonName" => {"default" => "Capitals"}},
+      "homeTeam" => {"id" => 12, "commonName" => {"default" => "Hurricanes"}}
+    )
+    Nhl::GameClient.stubs(:play).returns(
+      "typeDescKey" => "penalty", "timeInPeriod" => "11:17", "periodDescriptor" => {"number" => 2},
+      "details" => {"typeCode" => "GAM", "descKey" => "game-misconduct-head-coach", "duration" => 0, "eventOwnerTeamId" => 15}
+    )
+    Nhl::PlayerDirectory.stubs(:for_game).returns(Nhl::PlayerDirectory.new([]))
+  end
 
   def get_expected_content(play, feed)
     home_team = feed["homeTeam"]
@@ -73,7 +104,13 @@ class RodTheBot::PenaltyWorkerTest < ActiveSupport::TestCase
     when "PS"
       /#{emoji} #{penalized_team["commonName"]["default"]} Penalty.*#{player_name} - #{penalty_desc}.*penalty shot awarded at #{play["timeInPeriod"]} of the #{period_name}/m
     else
-      /#{emoji} #{penalized_team["commonName"]["default"]} Penalty.*#{player_name} - #{penalty_desc}.*#{play["details"]["duration"]} minute #{RodTheBot::Penalty::PostBuilder::SEVERITY[play["details"]["typeCode"]]} penalty at #{play["timeInPeriod"]} of the #{period_name}/m
+      duration = play["details"]["duration"]
+      severity = case play["details"]["typeCode"]
+      when "GAM" then "game misconduct"
+      when "MIS" then "#{duration} minute misconduct"
+      else "#{duration} minute #{RodTheBot::Penalty::PostBuilder::SEVERITY.fetch(play["details"]["typeCode"])} penalty"
+      end
+      /#{emoji} #{penalized_team["commonName"]["default"]} Penalty.*#{player_name} - #{penalty_desc}.*That's a #{severity} at #{play["timeInPeriod"]} of the #{period_name}/m
     end
   end
 end

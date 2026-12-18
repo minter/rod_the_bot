@@ -27,6 +27,18 @@ module RodTheBot
       away = feed["awayTeam"]
       tracked_team_id = ENV["NHL_TEAM_ID"].to_i
       your_team, their_team = (home["id"].to_i == tracked_team_id) ? [home, away] : [away, home]
+
+      if post_builder.head_coach_penalty?(penalty)
+        post = post_builder.build_head_coach(
+          play: penalty,
+          coach_name: head_coach_name(game_id, penalty, home),
+          your_team: your_team,
+          their_team: their_team,
+          tracked_team_id: tracked_team_id
+        )
+        return RodTheBot::Post.perform_async(post)
+      end
+
       players = Nhl::PlayerDirectory.for_game(game_id)
       main_player_id = penalty.dig("details", "committedByPlayerId") || penalty.dig("details", "servedByPlayerId")
 
@@ -55,6 +67,15 @@ module RodTheBot
     end
 
     private
+
+    # The coach's name is an optional enhancement; the post stands without it.
+    def head_coach_name(game_id, penalty, home)
+      side = (penalty.dig("details", "eventOwnerTeamId").to_i == home["id"].to_i) ? :home : :away
+      Nhl::GameInfo.head_coaches(game_id)[side]
+    rescue Nhl::RequestError => e
+      Rails.logger.warn "PenaltyWorker: head coach lookup failed for game #{game_id}, play #{penalty["eventId"]}: #{e.message}"
+      nil
+    end
 
     def post_builder
       @post_builder ||= Penalty::PostBuilder.new
