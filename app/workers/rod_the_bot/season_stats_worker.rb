@@ -2,7 +2,6 @@ module RodTheBot
   class SeasonStatsWorker
     include Sidekiq::Worker
     include ActionView::Helpers::TextHelper
-    include ActiveSupport::Inflector
 
     def perform(your_team)
       return if Nhl::SeasonCalendar.preseason?
@@ -24,16 +23,8 @@ module RodTheBot
       goal_leader_post = presentation.skaters(leaders.call(:goals), :goals, icon: "🚨", title: "goal scoring leaders") { |p| "#{p[:name]}: #{p[:goals]} #{"goal".pluralize(p[:goals])}" }
       assist_leader_post = presentation.skaters(leaders.call(:assists), :assists, icon: "🏒", title: "assist leaders") { |p| "#{p[:name]}: #{p[:assists]} #{"assist".pluralize(p[:assists])}" }
       pim_leader_post = presentation.skaters(leaders.call(:pim), :pim, icon: "🚔", title: "penalty minute leaders") { |p| "#{p[:name]}: #{p[:pim]} #{"min".pluralize(p[:pim])}" }
-      rankings = season_stats_with_rank
-      team_season_stats_post_1 = presentation.team_rankings(rankings, part: 1)
-      team_season_stats_post_2 = presentation.team_rankings(rankings, part: 2)
 
-      # Generate unique keys for each post that include the current date
-      current_date = Time.now.strftime("%Y%m%d")
-      stats_post_1_key = "season_stats:#{@season}:#{@season_type}:#{current_date}:1"
-      stats_post_2_key = "season_stats:#{@season}:#{@season_type}:#{current_date}:2"
-
-      # Schedule the posts with delays and keys
+      # Schedule the posts with delays
       RodTheBot::Post.perform_in(30.minutes, goalie_post)
       # A leaderboard is nil when no skater has a non-zero value, as in the first days of a season.
       RodTheBot::Post.perform_in(45.minutes, time_on_ice_leader_post) if time_on_ice_leader_post
@@ -42,12 +33,7 @@ module RodTheBot
       RodTheBot::Post.perform_in(61.minutes, goal_leader_post) if goal_leader_post
       RodTheBot::Post.perform_in(62.minutes, assist_leader_post) if assist_leader_post
 
-      RodTheBot::Post.perform_in(75.minutes, team_season_stats_post_1, {"key" => stats_post_1_key})
-      RodTheBot::Post.perform_in(
-        76.minutes,
-        team_season_stats_post_2,
-        {"key" => stats_post_2_key, "parent_key" => stats_post_1_key}
-      )
+      RodTheBot::TeamRankingsWorker.perform_async(your_team, season, game_type, @season_type)
     end
 
     def collect_roster_stats(season: Nhl::SeasonCalendar.current_season, game_type: 2)
@@ -132,38 +118,6 @@ module RodTheBot
         .sort_by { |_, v| v[stat_key] }
         .last(limit)
         .reverse
-    end
-
-    def fetch_stats_and_rank(stat)
-      data = Nhl::StatsClient.team_summary(season: @season, game_type: @season_type_id, sort: stat)
-      # In stats against, the lower numbers are better. In other cases, the higher numbers are better
-      data = data.reverse unless stat.include?("Against")
-      data.each_with_index do |team, index|
-        if team["teamId"] == ENV["NHL_TEAM_ID"].to_i
-          value = case stat
-          when /Pct$/
-            (team[stat] * 100).round(1).to_s + "%"
-          when /PerGame$/
-            team[stat].round(2)
-          else
-            team[stat]
-          end
-          return {value: value, rank: ordinalize(index + 1)}
-        end
-      end
-    end
-
-    def season_stats_with_rank
-      {
-        faceoff_percentage: fetch_stats_and_rank("faceoffWinPct"),
-        average_goals_scored: fetch_stats_and_rank("goalsForPerGame"),
-        average_goals_allowed: fetch_stats_and_rank("goalsAgainstPerGame"),
-        shots_per_game: fetch_stats_and_rank("shotsForPerGame"),
-        shots_allowed_per_game: fetch_stats_and_rank("shotsAgainstPerGame"),
-        points_percentage: fetch_stats_and_rank("pointPct"),
-        power_play_percentage: fetch_stats_and_rank("powerPlayPct"),
-        penalty_kill_percentage: fetch_stats_and_rank("penaltyKillPct")
-      }
     end
   end
 end

@@ -9,18 +9,25 @@ class Nhl::StatsClientTest < ActiveSupport::TestCase
     assert_equal "Carolina Hurricanes", Nhl::StatsClient.teams.dig(12, :fullName)
   end
 
-  test "returns normalized team summary rows" do
-    Nhl::StatsClient.expects(:get_json).with do |path|
-      path.start_with?("/team/summary?") &&
-        URI.decode_www_form(URI(path).query).to_h == {
-          "sort" => "goalsForPerGame",
-          "cayenneExp" => "seasonId=20252026 and gameTypeId=2"
-        }
-    end.returns("data" => [{"teamId" => 12, "goalsForPerGame" => 3.4}])
+  test "requests team summary rows in the format the NHL accepts" do
+    expect_team_report("summary", [{"teamId" => 12, "goalsForPerGame" => 3.4}])
 
-    rows = Nhl::StatsClient.team_summary(season: 20252026, game_type: 2, sort: "goalsForPerGame")
+    rows = Nhl::StatsClient.team_summary(season: 20262027, game_type: 2)
 
-    assert_equal 12, rows.first["teamId"]
+    assert_equal [{"teamId" => 12, "goalsForPerGame" => 3.4}], rows
+  end
+
+  test "the NHL accepts the team report queries" do
+    VCR.use_cassette("nhl_team_reports_20252026") do
+      summary = Nhl::StatsClient.team_summary(season: "20252026", game_type: 2)
+      records = Nhl::StatsClient.team_situational_records(team_id: 12, season: "20252026", game_type: 2)
+      hurricanes = summary.find { |row| row["teamId"] == 12 }
+
+      assert_equal 32, summary.size
+      assert_empty RodTheBot::SeasonStats::TeamRankings::STATS.values - hurricanes.keys
+      assert_equal 82, records.values_at(:scoring_first, :trailing_first).sum { |record| record.values.sum }
+      assert_equal 82, records.values_at(:leading_after_2, :trailing_after_2, :tied_after_2).sum { |record| record.values.sum }
+    end
   end
 
   test "returns normalized shift chart rows" do
@@ -74,12 +81,24 @@ class Nhl::StatsClientTest < ActiveSupport::TestCase
 
   private
 
+  # Another team comes first because the NHL returns every team, not just ours.
   def stub_situational_reports(by_period, by_first_goal)
-    filter = "seasonId=20262027 and gameTypeId=2 and teamId=12"
     {"leadingtrailing" => by_period, "scoretrailfirst" => by_first_goal}.each do |report, row|
-      Nhl::StatsClient.expects(:get_json).with do |path|
-        path.start_with?("/team/#{report}?") && URI.decode_www_form(URI(path).query).to_h == {"cayenneExp" => filter}
-      end.returns("data" => [row].compact)
+      other_team = {"teamId" => 1, "gamesPlayed" => 99}
+      expect_team_report(report, [other_team, row&.merge("teamId" => 12)].compact)
     end
+  end
+
+  def expect_team_report(report, rows)
+    Nhl::StatsClient.expects(:get_json).with do |path|
+      path.start_with?("/team/#{report}?") && URI.decode_www_form(URI(path).query).to_h == {
+        "isAggregate" => "false",
+        "isGame" => "false",
+        "sort" => '[{"property":"teamId","direction":"ASC"}]',
+        "start" => "0",
+        "limit" => "50",
+        "cayenneExp" => "gameTypeId=2 and seasonId<=20262027 and seasonId>=20262027"
+      }
+    end.returns("data" => rows)
   end
 end
