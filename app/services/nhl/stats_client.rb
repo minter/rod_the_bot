@@ -12,12 +12,9 @@ module Nhl
         end
       end
 
-      def team_summary(season:, game_type:, sort:)
-        query = URI.encode_www_form(
-          sort: sort,
-          cayenneExp: "seasonId=#{season} and gameTypeId=#{game_type}"
-        )
-        get_json("/team/summary?#{query}").fetch("data", [])
+      # One row per team in the league.
+      def team_summary(season:, game_type:)
+        team_report("summary", season: season, game_type: game_type)
       end
 
       def shift_charts(game_id)
@@ -31,15 +28,28 @@ module Nhl
       # {wins:, losses:, ot_losses:} values. Situations the NHL has not reported are absent.
       def team_situational_records(team_id:, season:, game_type:)
         cached("team_situational_records_#{team_id}_#{season}_#{game_type}", 6.hours) do
-          filter = "seasonId=#{season} and gameTypeId=#{game_type} and teamId=#{team_id}"
-          normalize_situational_records(team_report("leadingtrailing", filter), team_report("scoretrailfirst", filter))
+          by_period, by_first_goal = %w[leadingtrailing scoretrailfirst].map do |report|
+            team_report(report, season: season, game_type: game_type).find { |row| row["teamId"] == team_id }
+          end
+          normalize_situational_records(by_period, by_first_goal)
         end
       end
 
       private
 
-      def team_report(report, filter)
-        get_json("/team/#{report}?#{URI.encode_www_form(cayenneExp: filter)}").fetch("data", []).first
+      # The NHL only accepts certain forms of this query. It returns a 400 for an exact seasonId
+      # match, a teamId filter, a missing parameter, or reordered conditions. This is the
+      # form nhl.com's own stats pages send, so callers pick out and rank teams themselves.
+      def team_report(report, season:, game_type:)
+        query = URI.encode_www_form(
+          isAggregate: false,
+          isGame: false,
+          sort: [{property: "teamId", direction: "ASC"}].to_json,
+          start: 0,
+          limit: 50,
+          cayenneExp: "gameTypeId=#{game_type} and seasonId<=#{season} and seasonId>=#{season}"
+        )
+        get_json("/team/#{report}?#{query}").fetch("data", [])
       end
 
       def normalize_situational_records(by_period, by_first_goal)

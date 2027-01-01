@@ -119,17 +119,18 @@ class RodTheBot::SeasonStatsWorkerTest < ActiveSupport::TestCase
       Nhl::PlayerIdentity.new(id: 8475235, first_name: "Nicolas", last_name: "Deslauriers", sweater_number: 44, team_abbreviation: "CAR"),
       Nhl::PlayerIdentity.new(id: 8479496, first_name: "Pyotr", last_name: "Kochetkov", sweater_number: 52, team_abbreviation: "CAR")
     )
-    team_summary = Hash.new(0.5).merge("teamId" => ENV["NHL_TEAM_ID"].to_i)
-    Nhl::StatsClient.stubs(:team_summary).returns([team_summary])
+    # Team rankings run in their own job so that a failure there cannot block these posts.
+    Nhl::StatsClient.expects(:team_summary).never
 
     @worker.perform("Carolina Hurricanes")
 
     posts = RodTheBot::Post.jobs.map { |job| job["args"].first }
-    assert_equal 5, posts.length
+    assert_equal 3, posts.length
     assert posts.any? { |post| post.include?("penalty minute leaders") && post.include?("#44 Nicolas Deslauriers: 5 mins") }
     assert posts.any? { |post| post.include?("goaltending stats") && post.include?("#52 Pyotr Kochetkov") }
     assert posts.any? { |post| post.include?("time on ice leaders") }
     assert posts.none? { |post| post.match?(/points leaders|goal scoring leaders|assist leaders/) }
+    assert_equal [["Carolina Hurricanes", "20262027", 2, "Season"]], RodTheBot::TeamRankingsWorker.jobs.map { |job| job["args"] }
   end
 
   private
